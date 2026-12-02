@@ -195,7 +195,9 @@ adb shell am start -n cz.healthwidgy.demo/cz.healthwidgy.debug.WidgetGalleryActi
 adb shell am start -n cz.healthwidgy.demo/cz.healthwidgy.debug.WidgetGalleryActivity --es showcase 2 --ez night true
 ```
 
-Debug and demo builds also include an adb-only dump tool (`DebugDumpReceiver`) for inspecting raw Health Connect records.
+Debug and demo builds also include two adb-only tools:
+- **`DebugDumpReceiver`:** dumps raw Health Connect records.
+- **`WidgetHostActivity`:** places a widget inside the app instead of on the home screen, opens its settings, resizes it and logs every frame it receives (`adb logcat -s WidgetHost`). It needs `adb shell appwidget grantbind --package cz.healthwidgy.demo` once.
 
 ## Project structure
 ```

@@ -38,9 +38,12 @@ object WidgetUpdater {
   private val _tick = MutableStateFlow(0)
   val tick: StateFlow<Int> = _tick.asStateFlow()
 
+  /** Makes running Glance sessions reload their data and their widget's choices (see HealthWidget). */
+  fun invalidate() = _tick.update { it + 1 }
+
   /** Re-renders every placed widget (after a sync or a settings change). */
   suspend fun updateAll(context: Context) {
-    _tick.update { it + 1 }
+    invalidate()
     val manager = AppWidgetManager.getInstance(context)
     WidgetCatalog.all.forEach { info ->
       manager.getAppWidgetIds(ComponentName(context, info.receiver)).forEach { id -> render(context, id, info) }

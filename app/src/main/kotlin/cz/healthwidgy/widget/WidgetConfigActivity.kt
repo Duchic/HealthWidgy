@@ -3,6 +3,7 @@ package cz.healthwidgy.widget
 import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -216,6 +217,20 @@ class WidgetConfigActivity : ComponentActivity() {
             updateAppWidgetState(context, glanceId) { prefs -> WidgetChoices.write(prefs, config, choices.metrics, choices.period, choices.theme) }
             // Draw it now, while this screen is still in the foreground (see WidgetUpdater).
             WidgetUpdater.render(context, appWidgetId, info)
+            // Glance's own session for this widget, started when the widget was placed, still holds the old
+            // choice and would draw it again on a resize, a sync or when One UI's stopped job runs again (a new
+            // widget went back to Kroky). update() makes it reload; if that fails, the tick does (HealthWidget).
+            val reloaded =
+              try {
+                info.create().update(context, glanceId)
+                true
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                Log.w(TAG, "Glance session of widget $appWidgetId not updated", e)
+                false
+              }
+            if (!reloaded) WidgetUpdater.invalidate()
             true
           } catch (e: IllegalArgumentException) {
             false
@@ -223,5 +238,9 @@ class WidgetConfigActivity : ComponentActivity() {
       if (saved) setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
       finish()
     }
+  }
+
+  private companion object {
+    const val TAG = "WidgetConfig"
   }
 }

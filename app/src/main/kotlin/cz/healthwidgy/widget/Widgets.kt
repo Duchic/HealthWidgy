@@ -1,13 +1,18 @@
 package cz.healthwidgy.widget
 
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -15,12 +20,15 @@ import androidx.glance.GlanceTheme
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
+import androidx.glance.LocalState
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -34,6 +42,7 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
@@ -41,6 +50,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import androidx.health.connect.client.records.SleepSessionRecord
 import cz.healthwidgy.R
+import cz.healthwidgy.appContainer
 import cz.healthwidgy.data.history.stageList
 import cz.healthwidgy.data.sync.Metrics
 import cz.healthwidgy.i18n.tr
@@ -48,6 +58,9 @@ import cz.healthwidgy.ui.Format
 import java.time.Instant
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 /** Common plumbing: load the cached snapshot, reload it when [WidgetUpdater] signals, apply the widget theme. */
 abstract class HealthWidget : GlanceAppWidget() {
@@ -55,11 +68,52 @@ abstract class HealthWidget : GlanceAppWidget() {
 
   override suspend fun provideGlance(context: Context, id: GlanceId) {
     val initial = WidgetData.load(context)
+    val initialChoices = readChoices(context, id)
+    // Glance's session reads this widget's choices once and keeps them, also when One UI stops its job and
+    // WorkManager runs it again later; a new widget then went back to Kroky after its settings were saved.
+    // So they are read here too: on every run of the session and after every sync. Each read is kept with
+    // the Glance state current at that time, shared by all sizes of the widget.
+    val loaded = MutableStateFlow<Pair<Preferences?, Any?>?>(null)
     provideContent {
       val tick by WidgetUpdater.tick.collectAsState()
+      val sessionState = LocalState.current
+      remember { loaded.compareAndSet(null, initialChoices to sessionState) }
+      LaunchedEffect(tick, sessionState) { readChoices(context, id)?.let { loaded.value = it to sessionState } }
+      val last by loaded.collectAsState()
+      // Glance reloads its state after update() (the settings screen); that newer state wins at once.
+      val choices = last?.takeIf { it.second === sessionState }?.first ?: sessionState
       val snapshot by produceState(initial, tick) { value = WidgetData.load(context) }
-      // This widget's own theme (its settings screen) wins over Settings → Vzhled → Widgety.
-      WidgetTheme(chosenTheme() ?: snapshot.theme) { Content(context, snapshot) }
+      CompositionLocalProvider(LocalState provides choices) {
+        // This widget's own theme (its settings screen) wins over Settings → Vzhled → Widgety.
+        WidgetTheme(chosenTheme() ?: snapshot.theme) { Content(context, snapshot) }
+      }
+    }
+  }
+
+  /**
+   * A failed Glance session would replace the widget with Glance's error layout. Draw it the app's own way
+   * instead; if that fails too, the widget keeps its last good look (see [WidgetUpdater.render]).
+   */
+  override fun onCompositionError(context: Context, glanceId: GlanceId, appWidgetId: Int, throwable: Throwable) {
+    Log.e(TAG, "Glance session of widget $appWidgetId failed", throwable)
+    val app = context.applicationContext
+    app.appContainer.appScope.launch { WidgetUpdater.render(app, appWidgetId) }
+  }
+
+  private companion object {
+    const val TAG = "HealthWidget"
+
+    /** This widget's stored choices; null for a widget that is not placed (a preview) or when reading fails. */
+    suspend fun readChoices(context: Context, id: GlanceId): Preferences? {
+      val appWidgetId = runCatching { GlanceAppWidgetManager(context).getAppWidgetId(id) }.getOrNull() ?: return null
+      if (appWidgetId <= 0) return null
+      return try {
+        getAppWidgetState(context, PreferencesGlanceStateDefinition, id)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        null
+      }
     }
   }
 
